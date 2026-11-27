@@ -56,7 +56,8 @@ private:
     void DoReceiveFrameFromSocket();
 
 private:
-    std::array<uint8_t, 4096> _data_buffer_toPublisher{};
+    std::array<uint8_t, 4096> _data_buffer_toPublisher{}; // socket -> SIL Kit (io_context thread)
+    std::array<uint8_t, 4096> _data_buffer_toSocket{};    // SIL Kit -> socket (SIL Kit thread)
 };
 
 } // namespace bytes_socket

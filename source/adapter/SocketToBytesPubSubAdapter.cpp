@@ -132,5 +132,5 @@ void SocketToBytesPubSubAdapter::StartReceivingFromSocket()
 
 void SocketToBytesPubSubAdapter::OnInbound(const SilKit::Services::PubSub::DataMessageEvent& evt)
 {
-    HandleInboundImpl(_data_buffer_toPublisher, evt);
+    HandleInboundImpl(_data_buffer_toSocket, evt);
 }

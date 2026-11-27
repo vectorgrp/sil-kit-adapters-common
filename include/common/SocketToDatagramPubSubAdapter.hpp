@@ -65,7 +65,8 @@ private:
     uint8_t _headerSize; // number of bytes used to encode frame size
     Endianness _endianness;
     std::array<uint8_t, 4> _frame_size_buffer = {};
-    std::vector<uint8_t> _data_buffer_toPublisher;
+    std::vector<uint8_t> _data_buffer_toPublisher; // socket -> SIL Kit (io_context thread)
+    std::vector<uint8_t> _data_buffer_toSocket;    // SIL Kit -> socket (SIL Kit thread)
 };
 
 } // namespace datagram_socket
