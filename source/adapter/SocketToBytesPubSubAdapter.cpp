@@ -56,34 +56,28 @@ SocketToBytesPubSubAdapter::SocketToBytesPubSubAdapter(asio::io_context& io_cont
                                                        const ParsedPubSubConfig& cfg, bool enableDomainSockets)
     : SocketToPubSubAdapter(io_context, participant, cfg.publisherName, cfg.pubSpec, cfg.subscriberName, cfg.subSpec)
 {
-    try
+    if (enableDomainSockets)
     {
-        if (enableDomainSockets)
+        if (cfg.localPort)
+            throw std::runtime_error("A local port can't be used with the Unix Domain Socket at \"" + cfg.address
+                                     + '"');
+        try
         {
             asio::local::stream_protocol::endpoint endpoint(cfg.address);
             _socket.connect(endpoint);
         }
-        else
+        catch (std::exception& e)
         {
-            asio::ip::tcp::resolver resolver(io_context);
-            auto endpoints = resolver.resolve(cfg.address, cfg.port);
-
-            asio::ip::tcp::socket temp_socket(io_context);
-            asio::connect(temp_socket, endpoints);
-            _socket = asio::generic::stream_protocol::socket(std::move(temp_socket));
-        }
-    }
-    catch (std::exception& e)
-    {
-        std::ostringstream error_message;
-        error_message << e.what() << std::endl;
-        if (enableDomainSockets)
+            std::ostringstream error_message;
+            error_message << e.what() << std::endl;
             error_message << "Error encountered while trying to connect to Unix Domain Socket at \"" << cfg.address
                           << '"';
-        else
-            error_message << "Error encountered while trying to connect to socket at \"" << cfg.address << ':'
-                          << cfg.port << '"';
-        throw std::runtime_error(error_message.str());
+            throw std::runtime_error(error_message.str());
+        }
+    }
+    else
+    {
+        _socket = ConnectTcpSocket(io_context, cfg);
     }
     _logger->Info("Socket connection successfully established");
     OnSocketConnected();
@@ -101,7 +95,7 @@ std::unique_ptr<SocketToBytesPubSubAdapter> SocketToBytesPubSubAdapter::parseArg
     if (isUnixSocket)
         debugPrefix = "Created Bytes-PubSub transmitter " + cfg.address;
     else
-        debugPrefix = "Created Bytes-PubSub transmitter " + cfg.address + ':' + cfg.port;
+        debugPrefix = "Created Bytes-PubSub transmitter " + DescribeTcpTarget(cfg);
 
     auto newAdapter = std::make_unique<SocketToBytesPubSubAdapter>(ioContext, participant, cfg, isUnixSocket);
 

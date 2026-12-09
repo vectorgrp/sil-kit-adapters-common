@@ -72,23 +72,7 @@ SocketToDatagramPubSubAdapter::SocketToDatagramPubSubAdapter(asio::io_context& i
     , _headerSize{headerSize}
     , _endianness{endianness}
 {
-    try
-    {
-        asio::ip::tcp::resolver resolver(io_context);
-        auto endpoints = resolver.resolve(cfg.address, cfg.port);
-
-        asio::ip::tcp::socket temp_socket(io_context);
-        asio::connect(temp_socket, endpoints);
-        _socket = asio::generic::stream_protocol::socket(std::move(temp_socket));
-    }
-    catch (std::exception& e)
-    {
-        std::ostringstream error_message;
-        error_message << e.what() << std::endl;
-        error_message << "Error encountered while trying to connect to socket at \"" << cfg.address << ':' << cfg.port
-                      << '"';
-        throw std::runtime_error(error_message.str());
-    }
+    _socket = ConnectTcpSocket(io_context, cfg);
     _logger->Info("Socket connection successfully established");
     OnSocketConnected();
 }
@@ -101,7 +85,7 @@ std::unique_ptr<SocketToDatagramPubSubAdapter> SocketToDatagramPubSubAdapter::pa
     auto cfg = SocketToPubSubAdapter::parseArgument(datagramSocketTransmitterArg, alreadyProvidedSockets,
                                                     participantName, logger, false);
 
-    std::string debugPrefix = "Created Datagram-PubSub transmitter " + cfg.address + ':' + cfg.port;
+    std::string debugPrefix = "Created Datagram-PubSub transmitter " + DescribeTcpTarget(cfg);
 
     auto newAdapter =
         std::make_unique<SocketToDatagramPubSubAdapter>(ioContext, participant, cfg, endianness, headerSize);

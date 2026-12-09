@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <vector>
 #include <string>
 #include <set>
@@ -33,6 +35,7 @@ protected:
         std::string subscriberName;
         PubSubSpec pubSpec;
         PubSubSpec subSpec;
+        std::optional<uint16_t> localPort; // TCP only: bound before connecting when set
     };
 
     SocketToPubSubAdapter(asio::io_context& ioContext, SilKit::IParticipant* participant,
@@ -64,6 +67,11 @@ protected:
     void OnSocketConnected();
     void SerializeAndPublish(uint8_t* bufferBegin, std::size_t payloadSize);
     void ShutdownAdapter(const std::string& logMessage);
+    /// Resolves cfg.address:cfg.port and connects over TCP. When cfg.localPort is set, each attempt binds to it before
+    /// connecting. Throws std::runtime_error naming the target (and local port) on failure.
+    static asio::generic::stream_protocol::socket ConnectTcpSocket(asio::io_context& ioContext,
+                                                                   const ParsedPubSubConfig& cfg);
+    static std::string DescribeTcpTarget(const ParsedPubSubConfig& cfg);
     static ParsedPubSubConfig parseArgument(char* rawArg, std::set<std::string>& alreadyProvidedSockets,
                                             const std::string& participantName,
                                             SilKit::Services::Logging::ILogger* logger, bool isUnixSocket);

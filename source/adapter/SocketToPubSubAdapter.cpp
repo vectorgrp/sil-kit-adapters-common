@@ -9,6 +9,9 @@
 #include "common/util/PubSubTopicParsing.hpp"
 #include "silkit/util/serdes/Serialization.hpp"
 
+#include "asio/connect.hpp"
+#include "asio/ip/tcp.hpp"
+
 using namespace adapters;
 using namespace SilKit::Services::PubSub;
 
@@ -23,13 +26,17 @@ SocketToPubSubAdapter::ParsedPubSubConfig SocketToPubSubAdapter::parseArgument(
     throwInvalidCliIf(alreadyProvidedSockets.insert(*it).second == false);
 
     std::string address, port;
+    std::optional<uint16_t> localPort;
     if (isUnixSocket)
     {
         util_socket::extractUnixSocket(address, port, it);
     }
     else
     {
-        util_socket::extractTcpSocket(address, port, it);
+        util_socket::extractTcpSocket(address, port, localPort, it);
+        // each local port can be used by one socket only (0 lets the operating system choose, so it may repeat)
+        if (localPort && *localPort != 0)
+            throwInvalidCliIf(alreadyProvidedSockets.insert("@" + std::to_string(*localPort)).second == false);
     }
 
     // inbound topic & labels
@@ -60,7 +67,88 @@ SocketToPubSubAdapter::ParsedPubSubConfig SocketToPubSubAdapter::parseArgument(
         publisherName = util_topic::generatePublisherNameFrom(participantName);
 
     logger->Debug("Parsed pub/sub argument for address=" + address);
-    return ParsedPubSubConfig{address, port, publisherName, subscriberName, pubSpec, subSpec};
+    return ParsedPubSubConfig{address, port, publisherName, subscriberName, pubSpec, subSpec, localPort};
+}
+
+namespace {
+
+/// Connects a socket bound to `localPort`. asio::connect() closes and reopens the socket for each resolved endpoint,
+/// which would drop the bind, so each candidate gets its own socket that is bound before connecting.
+asio::ip::tcp::socket ConnectBound(asio::io_context& ioContext, const asio::ip::tcp::resolver::results_type& endpoints,
+                                   uint16_t localPort)
+{
+    std::string errors; // one entry per resolved address that failed
+    for (const auto& entry : endpoints)
+    {
+        const asio::ip::tcp::endpoint remote = entry.endpoint();
+        asio::ip::tcp::socket candidate(ioContext);
+        asio::error_code ec;
+        const char* step = "open";
+        candidate.open(remote.protocol(), ec);
+#ifndef _WIN32
+        // Lets a restarted adapter bind the same local port while the previous connection is in TIME_WAIT.
+        // Not set on Windows, where SO_REUSEADDR would let the socket take a port another socket is bound to.
+        if (!ec)
+        {
+            step = "set SO_REUSEADDR";
+            candidate.set_option(asio::socket_base::reuse_address(true), ec);
+        }
+#endif
+        if (!ec)
+        {
+            step = "bind";
+            candidate.bind(asio::ip::tcp::endpoint(remote.protocol(), localPort), ec);
+        }
+        if (!ec)
+        {
+            step = "connect";
+            candidate.connect(remote, ec);
+            // Linux lets a socket bound to the target port connect to itself when nothing listens there
+            if (!ec)
+            {
+                const auto local = candidate.local_endpoint(ec);
+                if (!ec && local == candidate.remote_endpoint(ec))
+                    ec = asio::error::connection_refused;
+            }
+        }
+        if (!ec)
+            return candidate;
+        errors += (errors.empty() ? "" : "; ") + std::string(step) + " failed for " + remote.address().to_string() + ':'
+                  + std::to_string(remote.port()) + ": " + ec.message();
+    }
+    throw std::runtime_error(errors.empty() ? "no address resolved" : errors);
+}
+
+} // namespace
+
+asio::generic::stream_protocol::socket SocketToPubSubAdapter::ConnectTcpSocket(asio::io_context& ioContext,
+                                                                               const ParsedPubSubConfig& cfg)
+{
+    try
+    {
+        asio::ip::tcp::resolver resolver(ioContext);
+        const auto endpoints = resolver.resolve(cfg.address, cfg.port);
+
+        if (cfg.localPort)
+            return asio::generic::stream_protocol::socket(ConnectBound(ioContext, endpoints, *cfg.localPort));
+
+        asio::ip::tcp::socket socket(ioContext);
+        asio::connect(socket, endpoints);
+        return asio::generic::stream_protocol::socket(std::move(socket));
+    }
+    catch (const std::exception& e)
+    {
+        throw std::runtime_error(std::string(e.what()) + "\nError encountered while trying to connect to socket at \""
+                                 + DescribeTcpTarget(cfg) + '"');
+    }
+}
+
+std::string SocketToPubSubAdapter::DescribeTcpTarget(const ParsedPubSubConfig& cfg)
+{
+    std::string description = cfg.address + ':' + cfg.port;
+    if (cfg.localPort && *cfg.localPort != 0)
+        description += " from local port " + std::to_string(*cfg.localPort);
+    return description;
 }
 
 void SocketToPubSubAdapter::CreatePublisher()
