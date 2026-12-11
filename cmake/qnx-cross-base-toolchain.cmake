@@ -66,6 +66,8 @@ endif()
 
 # Add intrinsic QNX dependencies/flags here
 add_compile_definitions(_QNX_SOURCE) #include all non-posix headers
+# libc++ (_cxx toolset) has no <experimental/string_view>, which asio uses in C++14 mode
+add_compile_definitions(ASIO_DISABLE_STD_EXPERIMENTAL_STRING_VIEW)
 link_libraries(-lsocket) # link against QNX TCP/IP Stack
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
