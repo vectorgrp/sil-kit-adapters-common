@@ -35,10 +35,10 @@ void SocketToBytesPubSubAdapter::DoReceiveFrameFromSocket()
         [this](const std::error_code ec, const std::size_t bytes_received) {
         if (ec)
         {
-            ShutdownAdapter("Socket read error while reading bytes (code=" + std::to_string(ec.value())
-                            + ", msg=" + ec.message() + ")");
+            ShutdownAdapter(DescribeSocketError(ec, "read error while reading bytes"));
             return;
         }
+        _dataReceived = true;
 
         if (debug_activated)
         {
@@ -65,6 +65,7 @@ SocketToBytesPubSubAdapter::SocketToBytesPubSubAdapter(asio::io_context& io_cont
         {
             asio::local::stream_protocol::endpoint endpoint(cfg.address);
             _socket.connect(endpoint);
+            _peer = cfg.address;
         }
         catch (std::exception& e)
         {
@@ -77,9 +78,8 @@ SocketToBytesPubSubAdapter::SocketToBytesPubSubAdapter(asio::io_context& io_cont
     }
     else
     {
-        _socket = ConnectTcpSocket(io_context, cfg);
+        ConnectTcpSocket(io_context, cfg);
     }
-    _logger->Info("Socket connection successfully established");
     OnSocketConnected();
 }
 
@@ -107,13 +107,16 @@ std::unique_ptr<SocketToBytesPubSubAdapter> SocketToBytesPubSubAdapter::parseArg
 
 void SocketToBytesPubSubAdapter::WriteOutbound(const uint8_t* data, size_t size)
 {
-    if (!IsSocketConnected())
+    if (!IsSocketConnected() || _shuttingDown)
     {
         if (_logger && _logger->GetLogLevel() <= SilKit::Services::Logging::Level::Debug)
             _logger->Debug("SocketToBytesPubSubAdapter: outbound dropped (socket not connected)");
         return;
     }
-    asio::write(_socket, asio::buffer(data, size));
+    asio::error_code ec;
+    asio::write(_socket, asio::buffer(data, size), ec);
+    if (ec)
+        OnWriteError(ec);
 }
 
 void SocketToBytesPubSubAdapter::StartReceivingFromSocket()

@@ -18,5 +18,9 @@ enum ReturnCode
 };
 
 void promptForExit();
+/// Makes ExitCode() report an error, e.g. when a socket failed and the adapter stops itself.
+void RequestErrorExit();
+/// CodeErrorOther once RequestErrorExit() was called, CodeSuccess otherwise.
+int ExitCode();
 
 } // namespace adapters

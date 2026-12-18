@@ -3,10 +3,25 @@
 
 #include "Cli.hpp"
 
+#include <atomic>
 #include <future>
 #include <iostream>
 
 #include "SignalHandler.hpp"
+
+namespace {
+std::atomic<bool> errorExitRequested{false};
+} // namespace
+
+void adapters::RequestErrorExit()
+{
+    errorExitRequested = true;
+}
+
+int adapters::ExitCode()
+{
+    return errorExitRequested ? CodeErrorOther : CodeSuccess;
+}
 
 void adapters::promptForExit()
 {
@@ -18,6 +33,9 @@ void adapters::promptForExit()
 
     signalValue.wait();
 
-    std::cout << "\nSignal " << signalValue.get() << " received!" << std::endl;
+    if (errorExitRequested)
+        std::cout << "\nStopping after an error." << std::endl;
+    else
+        std::cout << "\nSignal " << signalValue.get() << " received!" << std::endl;
     std::cout << "Exiting..." << std::endl;
 }

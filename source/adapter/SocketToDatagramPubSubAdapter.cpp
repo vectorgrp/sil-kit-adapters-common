@@ -32,10 +32,10 @@ void SocketToDatagramPubSubAdapter::DoReceiveFrameFromSocket()
 
     asio::async_read(_socket, asio::buffer(_frame_size_buffer.data(), _headerSize),
                      [this](std::error_code ec, std::size_t nReadHeader) {
+        _dataReceived = _dataReceived || nReadHeader > 0;
         if (ec || nReadHeader != _headerSize)
         {
-            ShutdownAdapter("Socket read error while reading length header (code=" + std::to_string(ec.value())
-                            + ", msg=" + ec.message() + ")");
+            ShutdownAdapter(DescribeSocketError(ec, "read error while reading length header"));
             return;
         }
 
@@ -53,8 +53,7 @@ void SocketToDatagramPubSubAdapter::DoReceiveFrameFromSocket()
                          [this, frame_size](std::error_code ecPayload, std::size_t nReadPayload) {
             if (ecPayload || nReadPayload != frame_size)
             {
-                ShutdownAdapter("Socket read error while reading payload (code=" + std::to_string(ecPayload.value())
-                                + ", msg=" + ecPayload.message() + ")");
+                ShutdownAdapter(DescribeSocketError(ecPayload, "read error while reading payload"));
                 return;
             }
 
@@ -72,8 +71,7 @@ SocketToDatagramPubSubAdapter::SocketToDatagramPubSubAdapter(asio::io_context& i
     , _headerSize{headerSize}
     , _endianness{endianness}
 {
-    _socket = ConnectTcpSocket(io_context, cfg);
-    _logger->Info("Socket connection successfully established");
+    ConnectTcpSocket(io_context, cfg);
     OnSocketConnected();
 }
 
@@ -98,7 +96,7 @@ std::unique_ptr<SocketToDatagramPubSubAdapter> SocketToDatagramPubSubAdapter::pa
 
 void SocketToDatagramPubSubAdapter::WriteOutbound(const uint8_t* data, size_t size)
 {
-    if (!IsSocketConnected())
+    if (!IsSocketConnected() || _shuttingDown)
     {
         if (_logger && _logger->GetLogLevel() <= SilKit::Services::Logging::Level::Debug)
             _logger->Debug("SocketToDatagramPubSubAdapter: outbound dropped (socket not connected)");
@@ -106,8 +104,12 @@ void SocketToDatagramPubSubAdapter::WriteOutbound(const uint8_t* data, size_t si
     }
     auto frameSizeBytes =
         adapters::datagram_socket::WriteFrameSizeToArray(static_cast<uint32_t>(size), _endianness, _headerSize);
-    asio::write(_socket, asio::buffer(frameSizeBytes.data(), _headerSize));
-    asio::write(_socket, asio::buffer(data, size));
+    asio::error_code ec;
+    asio::write(_socket, asio::buffer(frameSizeBytes.data(), _headerSize), ec);
+    if (!ec)
+        asio::write(_socket, asio::buffer(data, size), ec);
+    if (ec)
+        OnWriteError(ec);
 }
 
 void SocketToDatagramPubSubAdapter::StartReceivingFromSocket()

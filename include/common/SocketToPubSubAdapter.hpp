@@ -3,11 +3,13 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <vector>
 #include <string>
 #include <set>
+#include <system_error>
 #include <type_traits>
 
 #include "silkit/SilKit.hpp"
@@ -69,8 +71,12 @@ protected:
     void ShutdownAdapter(const std::string& logMessage);
     /// Resolves cfg.address:cfg.port and connects over TCP. When cfg.localPort is set, each attempt binds to it before
     /// connecting. Throws std::runtime_error naming the target (and local port) on failure.
-    static asio::generic::stream_protocol::socket ConnectTcpSocket(asio::io_context& ioContext,
-                                                                   const ParsedPubSubConfig& cfg);
+    void ConnectTcpSocket(asio::io_context& ioContext, const ParsedPubSubConfig& cfg);
+    /// Explains a failed socket operation, e.g. what = "read error while reading payload". If the peer closed the
+    /// connection before sending any data, adds a hint.
+    std::string DescribeSocketError(const std::error_code& ec, const std::string& what) const;
+    /// For WriteOutbound, which runs on a SIL Kit thread: stops the adapter on the socket's io_context thread.
+    void OnWriteError(const std::error_code& ec);
     static std::string DescribeTcpTarget(const ParsedPubSubConfig& cfg);
     static ParsedPubSubConfig parseArgument(char* rawArg, std::set<std::string>& alreadyProvidedSockets,
                                             const std::string& participantName,
@@ -129,6 +135,11 @@ protected:
     SilKit::Services::PubSub::IDataSubscriber* _subscriber;
     SilKit::Util::SerDes::Serializer _serializer;
     SilKit::Util::SerDes::Deserializer _deserializer;
+    std::string _peer; // "<host>:<port>" or Unix domain socket path
+    std::string _localPortInfo; // " from local port <n>", empty for Unix domain sockets
+    std::string _refusedHint; // what to check if the peer closes the connection before sending any data
+    bool _dataReceived{false};
+    std::atomic<bool> _shuttingDown{false};
     bool _socketConnected{false};
     void MarkSocketConnected()
     {

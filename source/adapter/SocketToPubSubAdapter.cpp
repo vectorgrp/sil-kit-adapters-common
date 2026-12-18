@@ -9,7 +9,10 @@
 #include "common/util/PubSubTopicParsing.hpp"
 #include "silkit/util/serdes/Serialization.hpp"
 
+#include "Cli.hpp"
+
 #include "asio/connect.hpp"
+#include "asio/post.hpp"
 #include "asio/ip/tcp.hpp"
 
 using namespace adapters;
@@ -121,26 +124,55 @@ asio::ip::tcp::socket ConnectBound(asio::io_context& ioContext, const asio::ip::
 
 } // namespace
 
-asio::generic::stream_protocol::socket SocketToPubSubAdapter::ConnectTcpSocket(asio::io_context& ioContext,
-                                                                               const ParsedPubSubConfig& cfg)
+void SocketToPubSubAdapter::ConnectTcpSocket(asio::io_context& ioContext, const ParsedPubSubConfig& cfg)
 {
+    asio::ip::tcp::socket socket(ioContext);
     try
     {
         asio::ip::tcp::resolver resolver(ioContext);
         const auto endpoints = resolver.resolve(cfg.address, cfg.port);
 
         if (cfg.localPort)
-            return asio::generic::stream_protocol::socket(ConnectBound(ioContext, endpoints, *cfg.localPort));
-
-        asio::ip::tcp::socket socket(ioContext);
-        asio::connect(socket, endpoints);
-        return asio::generic::stream_protocol::socket(std::move(socket));
+            socket = ConnectBound(ioContext, endpoints, *cfg.localPort);
+        else
+            asio::connect(socket, endpoints);
     }
     catch (const std::exception& e)
     {
         throw std::runtime_error(std::string(e.what()) + "\nError encountered while trying to connect to socket at \""
                                  + DescribeTcpTarget(cfg) + '"');
     }
+
+    _peer = cfg.address + ':' + cfg.port;
+    asio::error_code ec;
+    const auto local = socket.local_endpoint(ec);
+    if (!ec)
+        _localPortInfo = " from local port " + std::to_string(local.port());
+    if (cfg.localPort && *cfg.localPort != 0)
+        _refusedHint = "Check that the server accepts connections from this local port.";
+    else
+        _refusedHint = "If the server tells its clients apart by source port, set the expected one with " + _peer
+                       + "@<local port>.";
+    _socket = std::move(socket);
+}
+
+std::string SocketToPubSubAdapter::DescribeSocketError(const std::error_code& ec, const std::string& what) const
+{
+    const std::string details = " (code=" + std::to_string(ec.value()) + ", msg=" + ec.message() + ")";
+    // a peer that closes while data sent to it is still unread resets the connection instead of ending it
+    const bool closedByPeer =
+        ec == asio::error::eof || ec == asio::error::connection_reset || ec == asio::error::connection_aborted
+        || ec == asio::error::broken_pipe;
+    if (!closedByPeer)
+        return "Socket " + what + " on " + _peer + _localPortInfo + details;
+
+    std::string message = _peer + " closed the connection" + _localPortInfo;
+    if (_dataReceived)
+        return message + details;
+    message += " before sending any data";
+    if (!_refusedHint.empty())
+        message += ". " + _refusedHint;
+    return message + details;
 }
 
 std::string SocketToPubSubAdapter::DescribeTcpTarget(const ParsedPubSubConfig& cfg)
@@ -172,6 +204,7 @@ void SocketToPubSubAdapter::CreateSubscriber()
 
 void SocketToPubSubAdapter::OnSocketConnected()
 {
+    _logger->Info("Socket connection successfully established to " + _peer + _localPortInfo);
     MarkSocketConnected();
     CreatePublisher();
     CreateSubscriber();
@@ -187,8 +220,17 @@ void SocketToPubSubAdapter::SerializeAndPublish(uint8_t* bufferBegin, std::size_
     _publisher->Publish(SilKit::Util::Span<uint8_t>(bufferBegin, serBuf.size() + payloadSize));
 }
 
+void SocketToPubSubAdapter::OnWriteError(const std::error_code& ec)
+{
+    // the message is built on the io_context thread, which owns _dataReceived
+    asio::post(*_ioContext, [this, ec] { ShutdownAdapter(DescribeSocketError(ec, "write error")); });
+}
+
 void SocketToPubSubAdapter::ShutdownAdapter(const std::string& logMessage)
 {
+    if (_shuttingDown.exchange(true))
+        return;
+    RequestErrorExit();
     if (_logger)
         _logger->Error(logMessage);
     _socket.close();
